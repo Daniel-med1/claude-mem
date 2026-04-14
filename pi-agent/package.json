@@ -1,5 +1,5 @@
 {
-  "name": "pi-claude-mem",
+  "name": "pi-agent-memory",
   "version": "0.1.0",
   "description": "Claude-mem persistent memory extension for pi-agents. Cross-session, cross-engine memory via claude-mem's worker API.",
   "keywords": [

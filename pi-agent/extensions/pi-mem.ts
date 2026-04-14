@@ -8,7 +8,7 @@
  * is a proven integration pattern for pi-mono-based runtimes.
  *
  * Install:
- *   pi install npm:pi-claude-mem
+ *   pi install npm:pi-agent-memory
  *   — or —
  *   pi install git:github.com/thedotmack/claude-mem --extensions pi-agent/extensions
  *

@@ -1,4 +1,4 @@
-# pi-claude-mem
+# pi-agent-memory
 
 Persistent memory extension for [pi-agents](https://github.com/badlogic/pi-mono) powered by [claude-mem](https://github.com/thedotmack/claude-mem).
 
@@ -11,7 +11,7 @@ Requires the claude-mem worker running on `localhost:37777`. Install claude-mem 
 ### From npm (recommended)
 
 ```bash
-pi install npm:pi-claude-mem
+pi install npm:pi-agent-memory
 ```
 
 ### From git
