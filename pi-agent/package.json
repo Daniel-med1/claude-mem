@@ -1,6 +1,6 @@
 {
   "name": "pi-agent-memory",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Claude-mem persistent memory extension for pi-agents. Cross-session, cross-engine memory via claude-mem's worker API.",
   "keywords": [
     "pi-package",
@@ -23,9 +23,13 @@
   "bugs": {
     "url": "https://github.com/thedotmack/claude-mem/issues"
   },
+  "type": "module",
   "pi": {
-    "extensions": ["extensions"],
-    "skills": ["skills"]
+    "extensions": ["./extensions"],
+    "skills": ["./skills"]
+  },
+  "publishConfig": {
+    "access": "public"
   },
   "peerDependencies": {
     "@mariozechner/pi-coding-agent": "*",
