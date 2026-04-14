@@ -14,7 +14,9 @@ export function normalizePlatformSource(value?: string | null): string {
   if (source.includes('codex')) return 'codex';
   if (source.includes('cursor')) return 'cursor';
   if (source.includes('claude')) return 'claude';
-  if (source.includes('pi')) return 'pi-agent';
+
+  const piIdentifiers = new Set(['pi', 'pi-agent', 'pi_agent', 'piagent', 'pi-coding-agent']);
+  if (piIdentifiers.has(source)) return 'pi-agent';
 
   return source;
 }

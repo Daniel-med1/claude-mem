@@ -20,7 +20,7 @@ Use when users ask about PREVIOUS sessions (not current conversation):
 
 The `memory_recall` tool is available in your tool list. Call it with a natural language query:
 
-```
+```text
 memory_recall(query="authentication middleware refactor", limit=10)
 ```
 

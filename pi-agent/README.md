@@ -1,50 +1,76 @@
-# Pi-Mem: Persistent Memory for Pi-Agents
+# pi-claude-mem
 
-**Pi-mem** is the pi-mono extension adapter for [claude-mem](https://github.com/thedotmack/claude-mem). It gives [pi-agents](https://github.com/badlogic/pi-mono) (pi-coding-agent, OpenClaw, and any pi-mono-based runtime) persistent, compressed, cross-session memory by connecting to claude-mem's worker service.
+Persistent memory extension for [pi-agents](https://github.com/badlogic/pi-mono) powered by [claude-mem](https://github.com/thedotmack/claude-mem).
 
-## Why Pi-Mem Exists
+Gives pi-coding-agent and any pi-mono-based runtime cross-session, cross-engine memory by connecting to claude-mem's worker service.
 
-Claude-mem was built as a Claude Code plugin. Its memory system — observation capture, AI-powered compression, hybrid search (SQLite FTS5 + Chroma vector embeddings) — is engine-agnostic by design. The worker runs as an HTTP service on `localhost:37777` and already supports Claude Code, Cursor, Codex, and Gemini CLI through platform-specific adapters.
+## Installation
 
-Pi-mono (the framework behind OpenClaw and pi-coding-agent) has its own extension system with a different API contract. Pi-mem bridges that gap: it translates pi-mono's extension events into claude-mem worker HTTP calls, giving pi-agents the same persistent memory that Claude Code users have.
+Requires the claude-mem worker running on `localhost:37777`. Install claude-mem first via `npx claude-mem install` or run the worker from source.
 
-### What This Enables
+### From npm (recommended)
 
-- **Cross-session memory**: Pi-agents remember what they did in previous sessions — files changed, decisions made, patterns discovered
-- **Cross-engine memory**: A pi-agent can recall work done in Claude Code, and vice versa. All engines write to the same database, scoped by project
-- **Memory search**: Pi-agents get a `memory_recall` tool to explicitly search past work
-- **Context injection**: Relevant past observations are automatically injected into the LLM context at the start of each turn
+```bash
+pi install npm:pi-claude-mem
+```
+
+### From git
+
+```bash
+pi install git:github.com/thedotmack/claude-mem
+```
+
+### Manual
+
+```bash
+cp extensions/pi-mem.ts ~/.pi/agent/extensions/pi-mem.ts
+```
+
+### Verify
+
+```bash
+# Start pi — the extension auto-loads
+pi
+
+# Check connectivity
+/memory-status
+```
+
+## What It Does
+
+- **Captures observations** — every tool call your pi-agent makes is recorded to claude-mem's database
+- **Injects context** — relevant past observations are automatically injected into the LLM context each turn
+- **Memory search** — a `memory_recall` tool is registered for the LLM to explicitly search past work
+- **Cross-engine sharing** — pi-agent observations live alongside Claude Code, Cursor, Codex, and OpenClaw memories in the same database
 
 ## Architecture
 
-```
+```text
 Pi-Agent (pi-coding-agent / OpenClaw / custom)
     │
     ├── pi-mem extension (this package)
-    │   ├── session_start    ──→  POST /api/sessions/init
-    │   ├── before_agent_start ─→ POST /api/sessions/init (with prompt)
-    │   ├── context          ──→  GET  /api/context/inject
-    │   ├── tool_result      ──→  POST /api/sessions/observations
-    │   ├── agent_end        ──→  POST /api/sessions/summarize
-    │   │                         POST /api/sessions/complete
-    │   ├── session_compact  ──→  (preserve session state)
-    │   └── session_shutdown ──→  (cleanup)
+    │   ├── session_start      ──→  (local state init only)
+    │   ├── before_agent_start ──→  POST /api/sessions/init (with prompt)
+    │   ├── context            ──→  GET  /api/context/inject
+    │   ├── tool_result        ──→  POST /api/sessions/observations
+    │   ├── agent_end          ──→  POST /api/sessions/summarize
+    │   │                           POST /api/sessions/complete
+    │   ├── session_compact    ──→  (preserve session state)
+    │   └── session_shutdown   ──→  (cleanup)
     │
-    └── memory_recall tool   ──→  GET  /api/search
-                                       │
-                                       ▼
-                          claude-mem worker (port 37777)
-                          SQLite + FTS5 + Chroma
-                          Shared across all engines
+    └── memory_recall tool     ──→  GET  /api/search
+                                         │
+                                         ▼
+                            claude-mem worker (port 37777)
+                            SQLite + FTS5 + Chroma
+                            Shared across all engines
 ```
 
-## How It Works
-
-Pi-mem is a standard pi-mono extension — a single TypeScript file exporting a factory function. It subscribes to pi-mono's lifecycle events and translates them into claude-mem worker API calls:
+## Event Mapping
 
 | Pi-Mono Event | Worker API | Purpose |
 |---|---|---|
-| `session_start` | `POST /api/sessions/init` | Register session, set project scope |
+| `session_start` | — (local state only) | Derive project name, generate session ID |
 | `before_agent_start` | `POST /api/sessions/init` | Capture user prompt for privacy filtering |
 | `context` | `GET /api/context/inject` | Inject past observations into LLM context |
 | `tool_result` | `POST /api/sessions/observations` | Record what tools did (fire-and-forget) |
@@ -52,43 +78,9 @@ Pi-mem is a standard pi-mono extension — a single TypeScript file exporting a 
 | `session_compact` | — | Preserve session ID across context compaction |
 | `session_shutdown` | — | Clean up local state |
 
-This mapping was derived from the OpenClaw plugin (`claude-mem/openclaw/src/index.ts`, ~11K lines), which is a proven integration of claude-mem into a pi-mono-based runtime. Pi-mem distills that pattern into a lightweight extension (~250 lines).
-
-## Installation
-
-### Prerequisites
-
-- claude-mem worker running (`npm run worker:start` from the claude-mem repo, or installed via the Claude Code plugin)
-- pi-coding-agent or any pi-mono-based agent runtime
-
-### As a Global Extension
-
-```bash
-# Copy to pi-mono's global extensions directory
-cp src/pi-mem.ts ~/.pi/agent/extensions/pi-mem.ts
-```
-
-### As a Project Extension
-
-```bash
-# Copy to your project's local extensions
-mkdir -p .pi/extensions
-cp src/pi-mem.ts .pi/extensions/pi-mem.ts
-```
-
-### Verify
-
-```bash
-# Start your pi-agent — the extension auto-loads
-pi-agent
-
-# Use the /memory-status command to check connectivity
-/memory-status
-```
+Derived from the OpenClaw plugin (`claude-mem/openclaw/src/index.ts`), which is a proven integration of claude-mem into a pi-mono-based runtime.
 
 ## Configuration
-
-Pi-mem reads configuration from environment variables:
 
 | Variable | Default | Description |
 |---|---|---|
@@ -97,37 +89,46 @@ Pi-mem reads configuration from environment variables:
 | `PI_MEM_PROJECT` | (derived from cwd) | Project name for scoping observations |
 | `PI_MEM_DISABLED` | — | Set to `1` to disable the extension |
 
-## Cross-Engine Memory Sharing
+## Cross-Engine Memory
 
 All engines write to the same `~/.claude-mem/claude-mem.db`, tagged by `platform_source`:
 
-| Engine | Platform Source | Example Project |
-|---|---|---|
-| Claude Code | `claude` | `my-app` |
-| OpenClaw | `openclaw` | `openclaw-agent-123` |
-| Pi-Agent | `pi-agent` | `pi-my-app` |
-| Cursor | `cursor` | `my-app` |
-| Codex | `codex` | `my-app` |
+| Engine | Platform Source |
+|---|---|
+| Claude Code | `claude` |
+| OpenClaw | `openclaw` |
+| Pi-Agent | `pi-agent` |
+| Cursor | `cursor` |
+| Codex | `codex` |
 
-Context injection queries return observations from **all engines** for the same project by default. Pass `platform_source` to filter.
+Context injection returns observations from all engines for the same project by default.
 
-## Relationship to OpenClaw Plugin
+## Related Packages
 
-The OpenClaw plugin (`claude-mem/openclaw/`) is a full-featured integration written against OpenClaw's plugin API (`PluginApi`). It handles multi-agent session tracking, SSE observation feeds to messaging channels, and gateway lifecycle events.
+Other independent claude-mem adapters published to npm:
 
-Pi-mem is a lighter-weight integration written against pi-mono's extension API (`ExtensionAPI`). It focuses on the core memory loop: capture observations, inject context, search history. If you're building on OpenClaw specifically, use the OpenClaw plugin. If you're building a standalone pi-agent or a custom pi-mono runtime, use pi-mem.
+- [`@ephemushroom/opencode-claude-mem`](https://www.npmjs.com/package/@ephemushroom/opencode-claude-mem) — OpenCode adapter (MIT)
+- [`opencode-cmem`](https://www.npmjs.com/package/opencode-cmem) — OpenCode adapter (MIT)
+
+Other pi memory extensions (standalone, not claude-mem based):
+
+- [`@samfp/pi-memory`](https://www.npmjs.com/package/@samfp/pi-memory) — Learns corrections/preferences from sessions
+- [`@zhafron/pi-memory`](https://www.npmjs.com/package/@zhafron/pi-memory) — Memory management + identity
+- [`@db0-ai/pi`](https://www.npmjs.com/package/@db0-ai/pi) — Auto fact extraction, local SQLite
 
 ## Development
 
 ```bash
-# The extension is a single file — edit and copy
-vim src/pi-mem.ts
+# Edit the extension
+vim extensions/pi-mem.ts
 
-# Test with pi-coding-agent
-cp src/pi-mem.ts ~/.pi/agent/extensions/pi-mem.ts
-pi-agent
+# Test locally
+pi -e ./extensions/pi-mem.ts
+
+# Or install from local path
+pi install ./pi-agent
 ```
 
 ## License
 
-Same as claude-mem: [AGPL-3.0](../LICENSE)
+AGPL-3.0 — same as [claude-mem](https://github.com/thedotmack/claude-mem/blob/main/LICENSE).

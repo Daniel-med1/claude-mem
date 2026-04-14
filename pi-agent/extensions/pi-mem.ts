@@ -8,7 +8,9 @@
  * is a proven integration pattern for pi-mono-based runtimes.
  *
  * Install:
- *   cp pi-mem.ts ~/.pi/agent/extensions/pi-mem.ts
+ *   pi install npm:pi-claude-mem
+ *   — or —
+ *   pi install git:github.com/thedotmack/claude-mem --extensions pi-agent/extensions
  *
  * Requires: claude-mem worker running on localhost:37777
  */
@@ -26,24 +28,36 @@ const WORKER_HOST = process.env.CLAUDE_MEM_HOST || "127.0.0.1";
 const PLATFORM_SOURCE = "pi-agent";
 const MAX_TOOL_RESPONSE_LENGTH = 1000;
 const SESSION_COMPLETE_DELAY_MS = 3000;
+const WORKER_FETCH_TIMEOUT_MS = 10_000;
+const MAX_SEARCH_LIMIT = 100;
 
 // =============================================================================
 // HTTP Helpers
 //
 // Mirrors the pattern from openclaw/src/index.ts (lines 267-340).
 // Three variants: awaited POST, fire-and-forget POST, awaited GET.
+// All awaited calls use AbortController for timeout protection.
 // =============================================================================
 
 function workerUrl(path: string): string {
 	return `http://${WORKER_HOST}:${WORKER_PORT}${path}`;
 }
 
+/** Create an AbortController that auto-aborts after the configured timeout. */
+function createTimeoutController(): { controller: AbortController; clear: () => void } {
+	const controller = new AbortController();
+	const timer = setTimeout(() => controller.abort(), WORKER_FETCH_TIMEOUT_MS);
+	return { controller, clear: () => clearTimeout(timer) };
+}
+
 async function workerPost(path: string, body: Record<string, unknown>): Promise<Record<string, unknown> | null> {
+	const { controller, clear } = createTimeoutController();
 	try {
 		const response = await fetch(workerUrl(path), {
 			method: "POST",
 			headers: { "Content-Type": "application/json" },
 			body: JSON.stringify(body),
+			signal: controller.signal,
 		});
 		if (!response.ok) {
 			console.error(`[pi-mem] Worker POST ${path} returned ${response.status}`);
@@ -51,9 +65,15 @@ async function workerPost(path: string, body: Record<string, unknown>): Promise<
 		}
 		return (await response.json()) as Record<string, unknown>;
 	} catch (error: unknown) {
+		if (error instanceof DOMException && error.name === "AbortError") {
+			console.error(`[pi-mem] Worker POST ${path} timed out after ${WORKER_FETCH_TIMEOUT_MS}ms`);
+			return null;
+		}
 		const message = error instanceof Error ? error.message : String(error);
 		console.error(`[pi-mem] Worker POST ${path} failed: ${message}`);
 		return null;
+	} finally {
+		clear();
 	}
 }
 
@@ -69,17 +89,24 @@ function workerPostFireAndForget(path: string, body: Record<string, unknown>): v
 }
 
 async function workerGetText(path: string): Promise<string | null> {
+	const { controller, clear } = createTimeoutController();
 	try {
-		const response = await fetch(workerUrl(path));
+		const response = await fetch(workerUrl(path), { signal: controller.signal });
 		if (!response.ok) {
 			console.error(`[pi-mem] Worker GET ${path} returned ${response.status}`);
 			return null;
 		}
 		return await response.text();
 	} catch (error: unknown) {
+		if (error instanceof DOMException && error.name === "AbortError") {
+			console.error(`[pi-mem] Worker GET ${path} timed out after ${WORKER_FETCH_TIMEOUT_MS}ms`);
+			return null;
+		}
 		const message = error instanceof Error ? error.message : String(error);
 		console.error(`[pi-mem] Worker GET ${path} failed: ${message}`);
 		return null;
+	} finally {
+		clear();
 	}
 }
 
@@ -116,9 +143,9 @@ export default function piMemExtension(pi: ExtensionAPI) {
 	// =========================================================================
 	// Event: session_start
 	//
-	// Initialize session state. The actual worker init happens in
-	// before_agent_start (which has the user prompt), but we set up local
-	// state here so tool_result handlers don't fire into the void.
+	// Initialize local state only. The worker init happens in
+	// before_agent_start (which has the user prompt). We set up the session ID
+	// here so tool_result handlers have a target from the first turn.
 	// =========================================================================
 
 	pi.on("session_start", async (_event, ctx) => {
@@ -160,6 +187,9 @@ export default function piMemExtension(pi: ExtensionAPI) {
 	// context injection endpoint which returns a formatted timeline of
 	// relevant past work.
 	//
+	// Does NOT filter by platform_source so that pi-agents see observations
+	// from Claude Code, Cursor, OpenClaw, etc. — enabling cross-engine memory.
+	//
 	// Mirrors openclaw/src/index.ts lines 743-759, but uses pi-mono's
 	// ContextEventResult (returning messages array) instead of OpenClaw's
 	// appendSystemContext.
@@ -169,9 +199,7 @@ export default function piMemExtension(pi: ExtensionAPI) {
 		if (!contentSessionId) return;
 
 		const projects = encodeURIComponent(projectName);
-		const contextText = await workerGetText(
-			`/api/context/inject?projects=${projects}&platform_source=${PLATFORM_SOURCE}`,
-		);
+		const contextText = await workerGetText(`/api/context/inject?projects=${projects}`);
 
 		if (!contextText || contextText.trim().length === 0) return;
 
@@ -312,6 +340,7 @@ export default function piMemExtension(pi: ExtensionAPI) {
 	//
 	// Registered tool that lets the LLM explicitly search past work sessions.
 	// Uses the worker's search API (hybrid FTS5 + Chroma).
+	// Does NOT filter by platform_source — returns results from all engines.
 	// =========================================================================
 
 	pi.registerTool({
@@ -321,17 +350,15 @@ export default function piMemExtension(pi: ExtensionAPI) {
 			"Search past work sessions for relevant context. Use when the user asks about previous work, or when you need context about how something was done before.",
 		parameters: Type.Object({
 			query: Type.String({ description: "Natural language search query" }),
-			limit: Type.Optional(Type.Number({ description: "Max results to return (default: 5)" })),
+			limit: Type.Optional(Type.Number({ description: "Max results to return (default: 5, max: 100)" })),
 		}),
 
 		async execute(_toolCallId, params) {
 			const query = encodeURIComponent(String(params.query));
-			const limit = typeof params.limit === "number" ? params.limit : 5;
+			const limit = Math.max(1, Math.min(typeof params.limit === "number" ? Math.floor(params.limit) : 5, MAX_SEARCH_LIMIT));
 			const project = encodeURIComponent(projectName);
 
-			const result = await workerGetText(
-				`/api/search?q=${query}&limit=${limit}&project=${project}&platform_source=${PLATFORM_SOURCE}`,
-			);
+			const result = await workerGetText(`/api/search?q=${query}&limit=${limit}&project=${project}`);
 
 			const text = result || "No matching memories found.";
 			return {
@@ -351,8 +378,9 @@ export default function piMemExtension(pi: ExtensionAPI) {
 	pi.registerCommand("memory-status", {
 		description: "Show pi-mem connection status and current session info",
 		handler: async (_args, ctx) => {
+			const { controller, clear } = createTimeoutController();
 			try {
-				const response = await fetch(workerUrl("/api/health"));
+				const response = await fetch(workerUrl("/api/health"), { signal: controller.signal });
 				if (response.ok) {
 					const data = (await response.json()) as Record<string, unknown>;
 					ctx.ui.notify(
@@ -364,6 +392,8 @@ export default function piMemExtension(pi: ExtensionAPI) {
 				}
 			} catch {
 				ctx.ui.notify("pi-mem: worker not reachable at " + workerUrl("/api/health"), "error");
+			} finally {
+				clear();
 			}
 		},
 	});
